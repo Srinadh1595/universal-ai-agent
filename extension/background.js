@@ -1,0 +1,454 @@
+const BACKEND_OBSERVE_URL = "http://127.0.0.1:8000/api/observe";
+const REQUEST_TIMEOUT_MS = 8000;
+const STORAGE_KEY = "tabObservationStates";
+
+const RESTRICTED_PREFIXES = [
+  "chrome://",
+  "chrome-extension://",
+  "edge://",
+  "brave://",
+  "about:",
+  "devtools://",
+  "view-source:",
+  "https://chromewebstore.google.com",
+  "https://chrome.google.com/webstore",
+];
+
+let memoryStateFallback = {};
+
+function defaultTabState(pageDomain = "") {
+  return {
+    observing: false,
+    status: "idle",
+    pageDomain,
+    fieldCount: 0,
+    editableCount: 0,
+    fields: [],
+    lastObservedAt: null,
+    lastError: null,
+  };
+}
+
+function getDomainFromUrl(url) {
+  if (!url) {
+    return "";
+  }
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "file:") {
+      return "local-file";
+    }
+    return parsed.hostname || parsed.protocol.replace(":", "");
+  } catch {
+    return "";
+  }
+}
+
+function isRestrictedUrl(url) {
+  if (!url || typeof url !== "string") {
+    return true;
+  }
+  const lower = url.toLowerCase();
+  return RESTRICTED_PREFIXES.some((prefix) => lower.startsWith(prefix));
+}
+
+async function readAllStates() {
+  try {
+    if (chrome.storage && chrome.storage.session) {
+      const result = await chrome.storage.session.get(STORAGE_KEY);
+      return result[STORAGE_KEY] || {};
+    }
+  } catch {
+    // Fall back to in-memory store if session storage is unavailable.
+  }
+  return memoryStateFallback;
+}
+
+async function writeAllStates(states) {
+  memoryStateFallback = states;
+  try {
+    if (chrome.storage && chrome.storage.session) {
+      await chrome.storage.session.set({ [STORAGE_KEY]: states });
+    }
+  } catch {
+    // Keep memory fallback synchronized.
+  }
+}
+
+async function getTabState(tabId, fallbackDomain = "") {
+  const states = await readAllStates();
+  return states[String(tabId)] || defaultTabState(fallbackDomain);
+}
+
+async function setTabState(tabId, partialState) {
+  const states = await readAllStates();
+  const key = String(tabId);
+  const nextState = {
+    ...(states[key] || defaultTabState()),
+    ...partialState,
+  };
+  states[key] = nextState;
+  await writeAllStates(states);
+  broadcastState(tabId, nextState);
+  return nextState;
+}
+
+async function deleteTabState(tabId) {
+  const states = await readAllStates();
+  const key = String(tabId);
+  if (key in states) {
+    delete states[key];
+    await writeAllStates(states);
+  }
+}
+
+function broadcastState(tabId, state) {
+  chrome.runtime.sendMessage({ action: "STATE_UPDATED", tabId, state }, () => {
+    // Ignore error when popup is closed and no listener exists.
+    void chrome.runtime.lastError;
+  });
+}
+
+async function getActiveTab() {
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tabs && tabs.length > 0 ? tabs[0] : null;
+}
+
+function sendTabMessage(tabId, payload) {
+  return new Promise((resolve, reject) => {
+    chrome.tabs.sendMessage(tabId, payload, (response) => {
+      if (chrome.runtime.lastError) {
+        reject(new Error(chrome.runtime.lastError.message || "Could not reach page script."));
+        return;
+      }
+      resolve(response);
+    });
+  });
+}
+
+async function postObservationToBackend(observation) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(BACKEND_OBSERVE_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(observation),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      let detail = `Backend returned HTTP ${response.status}.`;
+      try {
+        const body = await response.json();
+        if (body && body.error) {
+          detail = `${body.error} (HTTP ${response.status})`;
+        }
+      } catch {
+        // Ignore JSON parsing failure on error body.
+      }
+      throw new Error(detail);
+    }
+
+    return await response.json();
+  } catch (error) {
+    if (error && error.name === "AbortError") {
+      throw new Error("Timed out connecting to the FastAPI backend at http://127.0.0.1:8000.");
+    }
+    if (error instanceof TypeError) {
+      throw new Error(
+        "Unable to reach FastAPI backend at http://127.0.0.1:8000. Verify the server is running."
+      );
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function handleStartObservation() {
+  const tab = await getActiveTab();
+  if (!tab || typeof tab.id !== "number") {
+    return {
+      ok: false,
+      error: "No active browser tab found.",
+      state: defaultTabState(),
+    };
+  }
+
+  const pageDomain = getDomainFromUrl(tab.url);
+
+  if (!tab.url) {
+    const error =
+      "Tab access is not granted yet. Click the extension toolbar icon on the webpage and try again.";
+    const state = await setTabState(tab.id, {
+      observing: false,
+      status: "error",
+      pageDomain: "",
+      fieldCount: 0,
+      editableCount: 0,
+      fields: [],
+      lastObservedAt: null,
+      lastError: error,
+    });
+    return { ok: false, tabId: tab.id, error, state };
+  }
+
+  if (isRestrictedUrl(tab.url)) {
+    const error =
+      "Cannot observe restricted browser pages (e.g., chrome://, edge://, or Web Store). Open a regular website or local HTML test page.";
+    const state = await setTabState(tab.id, {
+      observing: false,
+      status: "error",
+      pageDomain,
+      fieldCount: 0,
+      editableCount: 0,
+      fields: [],
+      lastObservedAt: null,
+      lastError: error,
+    });
+    return { ok: false, tabId: tab.id, error, state };
+  }
+
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      files: ["content.js"],
+    });
+  } catch (err) {
+    const isFileUrl = tab.url && tab.url.startsWith("file://");
+    const error = isFileUrl
+      ? "Cannot access this local file URL. Enable 'Allow access to file URLs' for this extension in chrome://extensions/ (or edge://extensions/, brave://extensions/)."
+      : `Unable to inject observer script: ${err.message || "Permission denied."}`;
+    const state = await setTabState(tab.id, {
+      observing: false,
+      status: "error",
+      pageDomain,
+      fieldCount: 0,
+      editableCount: 0,
+      fields: [],
+      lastObservedAt: null,
+      lastError: error,
+    });
+    return { ok: false, tabId: tab.id, error, state };
+  }
+
+  let startResponse;
+  try {
+    startResponse = await sendTabMessage(tab.id, { action: "START_OBSERVER" });
+  } catch (err) {
+    const error = `Failed to start observer in tab: ${err.message}`;
+    const state = await setTabState(tab.id, {
+      observing: false,
+      status: "error",
+      pageDomain,
+      fieldCount: 0,
+      editableCount: 0,
+      fields: [],
+      lastObservedAt: null,
+      lastError: error,
+    });
+    return { ok: false, tabId: tab.id, error, state };
+  }
+
+  if (!startResponse || !startResponse.ok || !startResponse.observation) {
+    const error =
+      (startResponse && startResponse.error) || "Observer did not return valid page data.";
+    const state = await setTabState(tab.id, {
+      observing: false,
+      status: "error",
+      pageDomain,
+      fieldCount: 0,
+      editableCount: 0,
+      fields: [],
+      lastObservedAt: null,
+      lastError: error,
+    });
+    return { ok: false, tabId: tab.id, error, state };
+  }
+
+  try {
+    const result = await postObservationToBackend(startResponse.observation);
+    const state = await setTabState(tab.id, {
+      observing: true,
+      status: "observing",
+      pageDomain: result.page_domain || pageDomain,
+      fieldCount: result.total_fields ?? 0,
+      editableCount: result.editable_fields ?? 0,
+      fields: Array.isArray(result.fields) ? result.fields : [],
+      lastObservedAt: result.observed_at || new Date().toISOString(),
+      lastError: null,
+    });
+    return { ok: true, tabId: tab.id, state, observationResult: result };
+  } catch (err) {
+    // Stop content observer cleanly so background state and content state stay aligned.
+    try {
+      await sendTabMessage(tab.id, { action: "STOP_OBSERVER" });
+    } catch {
+      // Ignore if tab closed or navigated away.
+    }
+    const error = err.message || "Failed to send observation to backend.";
+    const state = await setTabState(tab.id, {
+      observing: false,
+      status: "error",
+      pageDomain,
+      fieldCount: 0,
+      editableCount: 0,
+      fields: [],
+      lastObservedAt: null,
+      lastError: error,
+    });
+    return { ok: false, tabId: tab.id, error, state };
+  }
+}
+
+async function handleStopObservation() {
+  const tab = await getActiveTab();
+  if (!tab || typeof tab.id !== "number") {
+    return {
+      ok: true,
+      state: defaultTabState(),
+    };
+  }
+
+  try {
+    await sendTabMessage(tab.id, { action: "STOP_OBSERVER" });
+  } catch {
+    // Tab may already be closed, reloaded, or content script not injected.
+  }
+
+  const current = await getTabState(tab.id, getDomainFromUrl(tab.url));
+  const state = await setTabState(tab.id, {
+    ...current,
+    observing: false,
+    status: "stopped",
+    lastError: null,
+  });
+
+  return { ok: true, tabId: tab.id, state };
+}
+
+async function handleObservationData(sender, observation) {
+  const tabId = sender && sender.tab ? sender.tab.id : null;
+  if (typeof tabId !== "number") {
+    return { ok: false, error: "Missing sender tab information." };
+  }
+
+  const current = await getTabState(tabId);
+  if (!current.observing) {
+    return { ok: false, ignored: true };
+  }
+
+  try {
+    const result = await postObservationToBackend(observation);
+    const state = await setTabState(tabId, {
+      observing: true,
+      status: "observing",
+      pageDomain: result.page_domain || current.pageDomain,
+      fieldCount: result.total_fields ?? 0,
+      editableCount: result.editable_fields ?? 0,
+      fields: Array.isArray(result.fields) ? result.fields : [],
+      lastObservedAt: result.observed_at || new Date().toISOString(),
+      lastError: null,
+    });
+    return { ok: true, state };
+  } catch (err) {
+    const error = err.message || "Failed to send updated observation to backend.";
+    await setTabState(tabId, {
+      ...current,
+      lastError: error,
+    });
+    return { ok: false, error };
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || !message.action) {
+    sendResponse({ ok: false, error: "Invalid message." });
+    return false;
+  }
+
+  if (message.action === "GET_STATE") {
+    getActiveTab()
+      .then(async (tab) => {
+        if (!tab || typeof tab.id !== "number") {
+          sendResponse({ ok: true, tabId: null, state: defaultTabState() });
+          return;
+        }
+        const state = await getTabState(tab.id, getDomainFromUrl(tab.url));
+        sendResponse({ ok: true, tabId: tab.id, state });
+      })
+      .catch((err) => {
+        sendResponse({ ok: false, error: err.message || "Failed to read extension state." });
+      });
+    return true;
+  }
+
+  if (message.action === "START_OBSERVATION") {
+    handleStartObservation()
+      .then(sendResponse)
+      .catch((err) => {
+        sendResponse({ ok: false, error: err.message || "Unexpected error starting observation." });
+      });
+    return true;
+  }
+
+  if (message.action === "STOP_OBSERVATION") {
+    handleStopObservation()
+      .then(sendResponse)
+      .catch((err) => {
+        sendResponse({ ok: false, error: err.message || "Unexpected error stopping observation." });
+      });
+    return true;
+  }
+
+  if (message.action === "OBSERVATION_DATA") {
+    handleObservationData(sender, message.observation)
+      .then(sendResponse)
+      .catch((err) => {
+        sendResponse({ ok: false, error: err.message || "Failed to forward observation." });
+      });
+    return true;
+  }
+
+  return false;
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void deleteTabState(tabId);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === "loading" || changeInfo.status === "complete") {
+    getTabState(tabId).then((state) => {
+      if (!state.observing) {
+        return;
+      }
+      // Distinguish full reload/navigation (content script unloaded) from SPA pushState (still alive).
+      sendTabMessage(tabId, { action: "PING" })
+        .then((res) => {
+          if (!res || !res.observing) {
+            const nextDomain =
+              getDomainFromUrl(changeInfo.url || (tab && tab.url) || "") || state.pageDomain;
+            void setTabState(tabId, {
+              ...defaultTabState(nextDomain),
+              status: "stopped",
+              lastError: null,
+            });
+          }
+        })
+        .catch(() => {
+          const nextDomain =
+            getDomainFromUrl(changeInfo.url || (tab && tab.url) || "") || state.pageDomain;
+          void setTabState(tabId, {
+            ...defaultTabState(nextDomain),
+            status: "stopped",
+            lastError: null,
+          });
+        });
+    });
+  }
+});

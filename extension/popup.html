@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Universal AI Agent Observer</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="popup-container">
+    <header class="header">
+      <h1>AI Data Entry Agent</h1>
+      <p class="subtitle">Phase 1 &middot; Form Field Observer</p>
+    </header>
+
+    <section class="status-card" aria-live="polite">
+      <div class="status-row">
+        <span class="label">Status</span>
+        <span id="status-badge" class="badge badge-idle">Idle</span>
+      </div>
+      <div class="status-row">
+        <span class="label">Active Domain</span>
+        <span id="page-domain" class="value value-mono">&mdash;</span>
+      </div>
+      <div class="metrics-grid">
+        <div class="metric-box">
+          <span id="field-count" class="metric-number">0</span>
+          <span class="metric-label">Detected Fields</span>
+        </div>
+        <div class="metric-box">
+          <span id="editable-count" class="metric-number">0</span>
+          <span class="metric-label">Editable Fields</span>
+        </div>
+      </div>
+      <p id="last-updated" class="timestamp">No observation recorded yet.</p>
+    </section>
+
+    <section class="controls">
+      <button id="start-btn" class="btn btn-primary" type="button">
+        Start Observation
+      </button>
+      <button id="stop-btn" class="btn btn-secondary" type="button" disabled>
+        Stop Observation
+      </button>
+    </section>
+
+    <div id="error-box" class="error-box" role="alert" hidden>
+      <span id="error-message"></span>
+    </div>
+
+    <section id="fields-section" class="fields-section" hidden>
+      <div class="fields-header">
+        <span class="fields-title">Detected Field Details</span>
+        <span id="fields-list-count" class="fields-count">0</span>
+      </div>
+      <ul id="fields-list" class="fields-list" aria-label="Detected form fields"></ul>
+    </section>
+
+    <footer class="footer">
+      <p>
+        Metadata only. Existing field values, passwords, hidden fields, and tokens
+        are never collected.
+      </p>
+    </footer>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

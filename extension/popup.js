@@ -1,0 +1,270 @@
+(() => {
+  const statusBadge = document.getElementById("status-badge");
+  const pageDomainEl = document.getElementById("page-domain");
+  const fieldCountEl = document.getElementById("field-count");
+  const editableCountEl = document.getElementById("editable-count");
+  const lastUpdatedEl = document.getElementById("last-updated");
+  const startBtn = document.getElementById("start-btn");
+  const stopBtn = document.getElementById("stop-btn");
+  const errorBox = document.getElementById("error-box");
+  const errorMessageEl = document.getElementById("error-message");
+  const fieldsSection = document.getElementById("fields-section");
+  const fieldsListCountEl = document.getElementById("fields-list-count");
+  const fieldsListEl = document.getElementById("fields-list");
+
+  let activeTabId = null;
+
+  const STATUS_LABELS = {
+    idle: "Idle",
+    starting: "Starting...",
+    observing: "Observing",
+    stopped: "Stopped",
+    error: "Error",
+  };
+
+  const FIELD_TYPE_LABELS = {
+    text: "Text field",
+    email: "Email field",
+    number: "Number field",
+    tel: "Phone field",
+    url: "URL field",
+    date: "Date field",
+    time: "Time field",
+    "datetime-local": "Date & time",
+    month: "Month field",
+    week: "Week field",
+    search: "Search field",
+    color: "Color picker",
+    range: "Slider",
+    textarea: "Text area",
+    select: "Dropdown",
+    "select-multiple": "Multi-select",
+    checkbox: "Checkbox",
+    radio: "Radio button",
+    contenteditable: "Editable text",
+  };
+
+  function getFriendlyTypeLabel(field) {
+    const rawType = String(field.field_type || field.tag || "field").toLowerCase();
+    return FIELD_TYPE_LABELS[rawType] || `${rawType.charAt(0).toUpperCase()}${rawType.slice(1)} field`;
+  }
+
+  function renderFieldsList(fields) {
+    fieldsListEl.textContent = "";
+    const list = Array.isArray(fields) ? fields : [];
+    if (list.length === 0) {
+      fieldsSection.hidden = true;
+      fieldsListCountEl.textContent = "0";
+      return;
+    }
+
+    fieldsSection.hidden = false;
+    fieldsListCountEl.textContent = String(list.length);
+
+    for (const field of list) {
+      const li = document.createElement("li");
+      li.className = "field-item";
+
+      const topRow = document.createElement("div");
+      topRow.className = "field-row-top";
+
+      const displayName = field.label || field.field_id || "(unnamed field)";
+      const nameEl = document.createElement("span");
+      nameEl.className = "field-name";
+      nameEl.textContent = displayName;
+      nameEl.title = displayName;
+
+      const rawType = String(field.field_type || "").toLowerCase();
+      const typeEl = document.createElement("span");
+      typeEl.className = "field-type-badge";
+      if (rawType === "select" || rawType === "select-multiple") {
+        typeEl.classList.add("field-type-dropdown");
+      } else if (rawType === "checkbox" || rawType === "radio") {
+        typeEl.classList.add("field-type-choice");
+      }
+      typeEl.textContent = getFriendlyTypeLabel(field);
+
+      topRow.appendChild(nameEl);
+      topRow.appendChild(typeEl);
+      li.appendChild(topRow);
+
+      const metaRow = document.createElement("div");
+      metaRow.className = "field-meta";
+
+      if (field.field_id && field.field_id !== field.label) {
+        const idEl = document.createElement("span");
+        idEl.className = "field-id";
+        idEl.textContent = `#${field.field_id}`;
+        idEl.title = field.field_id;
+        metaRow.appendChild(idEl);
+      }
+
+      if (field.required) {
+        const flag = document.createElement("span");
+        flag.className = "field-flag field-flag-required";
+        flag.textContent = "Required";
+        metaRow.appendChild(flag);
+      }
+      if (field.disabled) {
+        const flag = document.createElement("span");
+        flag.className = "field-flag field-flag-disabled";
+        flag.textContent = "Disabled";
+        metaRow.appendChild(flag);
+      }
+      if (field.readonly) {
+        const flag = document.createElement("span");
+        flag.className = "field-flag field-flag-readonly";
+        flag.textContent = "Read-only";
+        metaRow.appendChild(flag);
+      }
+
+      if (metaRow.childNodes.length > 0) {
+        li.appendChild(metaRow);
+      }
+
+      if (Array.isArray(field.options) && field.options.length > 0) {
+        const optEl = document.createElement("div");
+        optEl.className = "field-options";
+        const preview = field.options.slice(0, 4).join(", ");
+        const extra = field.options.length > 4 ? ` +${field.options.length - 4} more` : "";
+        optEl.textContent = `Options (${field.options.length}): ${preview}${extra}`;
+        optEl.title = field.options.join(", ");
+        li.appendChild(optEl);
+      }
+
+      fieldsListEl.appendChild(li);
+    }
+  }
+
+  function showError(message) {
+    if (!message) {
+      errorMessageEl.textContent = "";
+      errorBox.hidden = true;
+      return;
+    }
+    errorMessageEl.textContent = message;
+    errorBox.hidden = false;
+  }
+
+  function formatTimestamp(isoString) {
+    if (!isoString) {
+      return "No observation recorded yet.";
+    }
+    const date = new Date(isoString);
+    if (Number.isNaN(date.getTime())) {
+      return "Last updated: recently";
+    }
+    return `Last updated: ${date.toLocaleTimeString()}`;
+  }
+
+  function renderState(state, busy = false) {
+    const safeState = state || {};
+    const status = safeState.status || "idle";
+    const observing = Boolean(safeState.observing);
+
+    statusBadge.textContent = STATUS_LABELS[status] || "Idle";
+    statusBadge.className = `badge badge-${STATUS_LABELS[status] ? status : "idle"}`;
+
+    pageDomainEl.textContent = safeState.pageDomain || "\u2014";
+    fieldCountEl.textContent = String(
+      Number.isFinite(safeState.fieldCount) ? safeState.fieldCount : 0
+    );
+    editableCountEl.textContent = String(
+      Number.isFinite(safeState.editableCount) ? safeState.editableCount : 0
+    );
+    lastUpdatedEl.textContent = formatTimestamp(safeState.lastObservedAt);
+
+    startBtn.disabled = busy || observing;
+    stopBtn.disabled = busy || !observing;
+
+    renderFieldsList(safeState.fields);
+
+    if (safeState.lastError) {
+      showError(safeState.lastError);
+    } else if (!busy) {
+      showError("");
+    }
+  }
+
+  function sendRuntimeMessage(message) {
+    return new Promise((resolve) => {
+      chrome.runtime.sendMessage(message, (response) => {
+        if (chrome.runtime.lastError) {
+          resolve({
+            ok: false,
+            error: chrome.runtime.lastError.message || "Extension messaging error.",
+          });
+          return;
+        }
+        resolve(response || { ok: false, error: "Empty response from background script." });
+      });
+    });
+  }
+
+  async function refreshState() {
+    const response = await sendRuntimeMessage({ action: "GET_STATE" });
+    if (!response.ok) {
+      renderState({ status: "error", observing: false, lastError: response.error });
+      return;
+    }
+    activeTabId = response.tabId ?? activeTabId;
+    renderState(response.state);
+  }
+
+  startBtn.addEventListener("click", async () => {
+    showError("");
+    const currentDomain = pageDomainEl.textContent === "\u2014" ? "" : pageDomainEl.textContent;
+    renderState(
+      {
+        status: "starting",
+        observing: false,
+        pageDomain: currentDomain,
+        fieldCount: Number(fieldCountEl.textContent) || 0,
+        editableCount: Number(editableCountEl.textContent) || 0,
+      },
+      true
+    );
+
+    const response = await sendRuntimeMessage({ action: "START_OBSERVATION" });
+    if (!response.ok) {
+      renderState(
+        response.state || {
+          status: "error",
+          observing: false,
+          lastError: response.error || "Failed to start observation.",
+        },
+        false
+      );
+      showError(response.error || "Failed to start observation.");
+      return;
+    }
+
+    activeTabId = response.tabId ?? activeTabId;
+    renderState(response.state, false);
+  });
+
+  stopBtn.addEventListener("click", async () => {
+    showError("");
+    startBtn.disabled = true;
+    stopBtn.disabled = true;
+
+    const response = await sendRuntimeMessage({ action: "STOP_OBSERVATION" });
+    if (!response.ok) {
+      renderState(response.state, false);
+      showError(response.error || "Failed to stop observation.");
+      return;
+    }
+
+    renderState(response.state, false);
+  });
+
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message && message.action === "STATE_UPDATED") {
+      if (activeTabId === null || message.tabId === activeTabId) {
+        renderState(message.state, false);
+      }
+    }
+  });
+
+  document.addEventListener("DOMContentLoaded", refreshState);
+})();

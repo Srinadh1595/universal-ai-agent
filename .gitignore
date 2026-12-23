@@ -1,0 +1,13 @@
+venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+documents/*
+!documents/.gitkeep
+uploads/
+logs/
+.pytest_cache/
+node_modules/
+.DS_Store

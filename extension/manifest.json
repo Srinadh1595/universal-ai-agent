@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Universal AI Data Entry Agent - Observer",
-  "version": "1.0.0",
-  "description": "Phase 1 browser observation extension that detects visible web form fields and metadata without collecting sensitive values.",
+  "version": "1.5.0",
+  "description": "Observes visible web form fields, extracts PDF details locally, matches fields, safely auto-fills, and verifies values with safe retry.",
   "permissions": [
     "activeTab",
     "scripting",

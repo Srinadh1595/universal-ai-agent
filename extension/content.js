@@ -638,6 +638,26 @@
       return false;
     }
 
+    if (message.action === "READ_FILLED_VALUES") {
+      try {
+        const values = readFilledValues(Array.isArray(message.field_ids) ? message.field_ids : []);
+        sendResponse({ ok: true, values });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message || "Failed to read field values for verification." });
+      }
+      return false;
+    }
+
+    if (message.action === "HIGHLIGHT_VERIFICATION") {
+      try {
+        highlightVerificationResults(Array.isArray(message.results) ? message.results : []);
+        sendResponse({ ok: true });
+      } catch {
+        sendResponse({ ok: false });
+      }
+      return false;
+    }
+
     return false;
   });
 
@@ -658,15 +678,41 @@
     element.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  function highlightFilled(element) {
-    const prevOutline = element.style.outline;
-    const prevOffset = element.style.outlineOffset;
-    element.style.outline = "2px solid #16a34a";
+  const activeOutlineState = new WeakMap();
+
+  function applyTemporaryOutline(element, color, durationMs) {
+    if (!element) {
+      return;
+    }
+    const existing = activeOutlineState.get(element);
+    let prevOutline;
+    let prevOffset;
+    if (existing) {
+      clearTimeout(existing.timer);
+      prevOutline = existing.prevOutline;
+      prevOffset = existing.prevOffset;
+    } else {
+      prevOutline = element.style.outline;
+      prevOffset = element.style.outlineOffset;
+    }
+
+    element.style.outline = `2px solid ${color}`;
     element.style.outlineOffset = "1px";
-    setTimeout(() => {
-      element.style.outline = prevOutline;
-      element.style.outlineOffset = prevOffset;
-    }, 3500);
+
+    const timer = setTimeout(() => {
+      const latest = activeOutlineState.get(element);
+      if (latest && latest.timer === timer) {
+        element.style.outline = latest.prevOutline;
+        element.style.outlineOffset = latest.prevOffset;
+        activeOutlineState.delete(element);
+      }
+    }, durationMs);
+
+    activeOutlineState.set(element, { timer, prevOutline, prevOffset });
+  }
+
+  function highlightFilled(element) {
+    applyTemporaryOutline(element, "#16a34a", 3500);
   }
 
   function buildElementMap() {
@@ -764,5 +810,69 @@
     }
 
     return { filledCount, skippedCount, failedCount, results };
+  }
+
+  function readFilledValues(fieldIds) {
+    // Strictly read back ONLY explicitly requested non-sensitive fields for verification.
+    const elementMap = buildElementMap();
+    const out = [];
+
+    for (const fieldId of fieldIds) {
+      if (typeof fieldId !== "string" || !fieldId) {
+        continue;
+      }
+      const found = elementMap.get(fieldId);
+      if (!found) {
+        out.push({ field_id: fieldId, entered_value: null });
+        continue;
+      }
+      const { element, tag, fieldType } = found;
+      if (isSensitiveField(element, fieldType) || isFieldDisabled(element) || isFieldReadOnly(element, tag)) {
+        out.push({ field_id: fieldId, entered_value: null });
+        continue;
+      }
+
+      let val = "";
+      if (tag === "select") {
+        const opt = element.options[element.selectedIndex];
+        const hasValue = opt && (opt.getAttribute("value") || "").trim() !== "";
+        val = opt && hasValue ? normalizeText(opt.textContent || opt.label || "") : "";
+      } else if (fieldType === "checkbox" || fieldType === "radio") {
+        val = element.checked ? "true" : "";
+      } else if (fieldType === "contenteditable") {
+        val = element.textContent || "";
+      } else {
+        val = typeof element.value === "string" ? element.value : "";
+      }
+
+      out.push({ field_id: fieldId, entered_value: val });
+    }
+
+    return out;
+  }
+
+  function highlightVerificationResults(results) {
+    const elementMap = buildElementMap();
+    for (const item of results) {
+      if (!item || !item.field_id) {
+        continue;
+      }
+      const found = elementMap.get(item.field_id);
+      if (!found) {
+        continue;
+      }
+      const color =
+        item.status === "verified"
+          ? "#16a34a"
+          : item.status === "mismatch"
+          ? "#dc2626"
+          : item.status === "missing"
+          ? "#d97706"
+          : null;
+      if (!color) {
+        continue;
+      }
+      applyTemporaryOutline(found.element, color, 4500);
+    }
   }
 })();

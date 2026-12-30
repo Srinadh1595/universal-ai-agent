@@ -1,10 +1,12 @@
-# Universal AI Browser Data Entry Agent — Phases 1–3
+# Universal AI Browser Data Entry Agent — Phases 1–5
 
 Phase 1 provides the **Chrome Manifest V3 extension** (Chrome, Brave, Edge) and **FastAPI backend** for observing visible, non-sensitive web form fields.  
 Phase 2 adds **PDF Intelligence** to the FastAPI backend: PDF upload, multi-page text extraction, table extraction, offline Windows OCR (`winocr`), exact key-value extraction, and source-page/bounding-box evidence tracking.  
-Phase 3 adds **AI Intelligence** to the FastAPI backend: document classification, dynamic field interpretation, semantic PDF-to-form matching, structured JSON output, and confidence/ambiguity handling (works offline deterministically, with optional Gemini API enhancement when `GEMINI_API_KEY` is configured).
+Phase 3 adds **AI Intelligence** to the FastAPI backend: document classification, dynamic field interpretation, semantic PDF-to-form matching, structured JSON output, and confidence/ambiguity handling (works offline deterministically, with optional Gemini API enhancement when `GEMINI_API_KEY` is configured).  
+Phase 4 adds **Safe Auto-Fill** and a frontend PDF upload window inside the extension.  
+Phase 5 adds **Verification & Safe Retry**: compares live entered webpage values against expected PDF matches, flags mismatches and missing fields (highlighting them on the page), and runs a single bounded retry pass for actionable high-confidence mismatches/missing fields.
 
-> **Scope:** Phases 1–3 only. No automatic form filling, verification loop, or form submission yet.
+> **Scope:** Phases 1–5 only. Final form submission and approval workflows remain reserved for Phase 6.
 
 ## Project Structure
 
@@ -75,6 +77,7 @@ Verify endpoints:
 | `GET` | `/api/intelligence/status` | Reports Phase 3 matcher and optional Gemini LLM configuration status |
 | `POST` | `/api/intelligence/interpret-fields` | Dynamically interprets semantic roles, formats, and actionability for observed form fields |
 | `POST` | `/api/intelligence/match` | Semantically matches a Phase 2 PDF (`document_id` or inline `document`) to a Phase 1 `PageObservation` with confidence, source evidence, and ambiguity flags |
+| `POST` | `/api/verify` | Compares entered webpage field values against Phase 3 matches, flags mismatches/missing fields, and returns safe `retry_fills` for actionable high-confidence items |
 
 ## Browser Extension Installation
 

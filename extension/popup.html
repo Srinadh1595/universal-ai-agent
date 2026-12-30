@@ -79,11 +79,29 @@
       Fill Matched Fields
     </button>
 
+    <div id="verify-controls" class="controls" hidden>
+      <button id="verify-btn" class="btn btn-verify" type="button">
+        Verify Values
+      </button>
+      <button id="retry-btn" class="btn btn-retry" type="button" disabled hidden>
+        Retry Issues
+      </button>
+    </div>
+
     <div id="fill-status" class="status-banner" role="status" hidden></div>
 
     <div id="error-box" class="error-box" role="alert" hidden>
       <span id="error-message"></span>
     </div>
+
+    <!-- Step 4: Verification Report -->
+    <section id="verify-section" class="fields-section" hidden>
+      <div class="fields-header">
+        <span class="fields-title">Verification Check</span>
+        <span id="verify-summary" class="fields-count">0 verified</span>
+      </div>
+      <ul id="verify-list" class="fields-list" aria-label="Verification results"></ul>
+    </section>
 
     <!-- Step 3: Match Suggestions Preview -->
     <section id="matches-section" class="fields-section" hidden>

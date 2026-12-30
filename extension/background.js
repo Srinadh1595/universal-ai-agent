@@ -2,6 +2,7 @@ const BACKEND_BASE_URL = "http://127.0.0.1:8000";
 const BACKEND_OBSERVE_URL = `${BACKEND_BASE_URL}/api/observe`;
 const BACKEND_DOCUMENTS_URL = `${BACKEND_BASE_URL}/api/documents`;
 const BACKEND_MATCH_URL = `${BACKEND_BASE_URL}/api/intelligence/match`;
+const BACKEND_VERIFY_URL = `${BACKEND_BASE_URL}/api/verify`;
 const REQUEST_TIMEOUT_MS = 15000;
 const STORAGE_KEY = "tabObservationStates";
 const ACTIVE_DOC_KEY = "activeUploadedDocument";
@@ -30,6 +31,7 @@ function defaultTabState(pageDomain = "") {
     fields: [],
     lastObservation: null,
     matchResult: null,
+    verifyResult: null,
     lastObservedAt: null,
     lastError: null,
   };
@@ -184,6 +186,21 @@ async function getActiveDocument() {
   }
 }
 
+async function clearAllTabMatchResults() {
+  const states = await readAllStates();
+  let changed = false;
+  for (const key of Object.keys(states)) {
+    if (states[key] && (states[key].matchResult || states[key].verifyResult)) {
+      states[key] = { ...states[key], matchResult: null, verifyResult: null };
+      changed = true;
+    }
+  }
+  if (changed) {
+    await writeAllStates(states);
+  }
+  return { ok: true };
+}
+
 async function clearActiveDocument() {
   const existing = await getActiveDocument();
   if (existing && existing.document_id) {
@@ -196,19 +213,7 @@ async function clearActiveDocument() {
     }
   }
   await chrome.storage.local.remove(ACTIVE_DOC_KEY);
-
-  // Clear stale match previews on every open tab entry.
-  const states = await readAllStates();
-  let changed = false;
-  for (const key of Object.keys(states)) {
-    if (states[key] && states[key].matchResult) {
-      states[key] = { ...states[key], matchResult: null };
-      changed = true;
-    }
-  }
-  if (changed) {
-    await writeAllStates(states);
-  }
+  await clearAllTabMatchResults();
   return { ok: true };
 }
 
@@ -265,6 +270,7 @@ async function handleMatchDocument() {
     const state = await setTabState(tab.id, {
       ...current,
       matchResult: body,
+      verifyResult: null,
       lastError: null,
     });
     return { ok: true, tabId: tab.id, state, matchResult: body };
@@ -325,6 +331,122 @@ async function handleFillMatchedFields() {
   }
 }
 
+async function handleVerifyFields() {
+  const tab = await getActiveTab();
+  if (!tab || typeof tab.id !== "number") {
+    return { ok: false, error: "No active browser tab found." };
+  }
+
+  const current = await getTabState(tab.id, getDomainFromUrl(tab.url));
+  const matches =
+    current.matchResult && Array.isArray(current.matchResult.matches)
+      ? current.matchResult.matches
+      : [];
+
+  if (matches.length === 0) {
+    return { ok: false, error: "Please run Match PDF to Form before verifying." };
+  }
+
+  // Only read back non-skipped fields explicitly present in the match plan.
+  const targetIds = matches
+    .filter((m) => m && m.field_id && !String(m.status || "").startsWith("skipped_"))
+    .map((m) => m.field_id);
+
+  let readRes;
+  try {
+    readRes = await sendTabMessage(tab.id, { action: "READ_FILLED_VALUES", field_ids: targetIds });
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Could not read page fields to verify (${err.message}). Re-run Start Observation and try again.`,
+    };
+  }
+
+  if (!readRes || !readRes.ok || !Array.isArray(readRes.values)) {
+    return { ok: false, error: (readRes && readRes.error) || "Could not read filled values." };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(BACKEND_VERIFY_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        matches,
+        entered_values: readRes.values,
+        page_domain: current.pageDomain || getDomainFromUrl(tab.url),
+      }),
+      signal: controller.signal,
+    });
+
+    const body = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new Error(
+        (body && (body.detail || body.error)) || "Verification failed. Please try again."
+      );
+    }
+
+    // Visual feedback on webpage (green=verified, red=mismatch, amber=missing).
+    try {
+      await sendTabMessage(tab.id, {
+        action: "HIGHLIGHT_VERIFICATION",
+        results: body.results || [],
+      });
+    } catch {
+      // Non-fatal highlight failure.
+    }
+
+    const state = await setTabState(tab.id, {
+      ...current,
+      verifyResult: body,
+      lastError: null,
+    });
+    return { ok: true, tabId: tab.id, state, verifyResult: body };
+  } catch (err) {
+    const error =
+      err && err.name === "AbortError"
+        ? "Verification timed out. Please try again."
+        : err instanceof TypeError
+        ? "Cannot connect to the local helper right now. Please make sure it is running."
+        : err.message || "Verification failed.";
+    const state = await setTabState(tab.id, { ...current, lastError: error });
+    return { ok: false, tabId: tab.id, error, state };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function handleRetryFailedFields() {
+  const tab = await getActiveTab();
+  if (!tab || typeof tab.id !== "number") {
+    return { ok: false, error: "No active browser tab found." };
+  }
+
+  const current = await getTabState(tab.id, getDomainFromUrl(tab.url));
+  const retryFills =
+    current.verifyResult && Array.isArray(current.verifyResult.retry_fills)
+      ? current.verifyResult.retry_fills
+      : [];
+
+  if (retryFills.length === 0) {
+    return { ok: false, error: "No mismatched or missing fields can be safely retried." };
+  }
+
+  try {
+    const fillRes = await sendTabMessage(tab.id, { action: "FILL_FIELDS", fills: retryFills });
+    if (!fillRes || !fillRes.ok) {
+      return { ok: false, error: (fillRes && fillRes.error) || "Retry fill failed." };
+    }
+  } catch (err) {
+    return { ok: false, error: `Could not reach the page to retry (${err.message}).` };
+  }
+
+  // Re-verify automatically once after safe retry (bounded single pass).
+  return await handleVerifyFields();
+}
+
 async function handleStartObservation() {
   const tab = await getActiveTab();
   if (!tab || typeof tab.id !== "number") {
@@ -349,6 +471,7 @@ async function handleStartObservation() {
       fields: [],
       lastObservation: null,
       matchResult: null,
+      verifyResult: null,
       lastObservedAt: null,
       lastError: error,
     });
@@ -367,6 +490,7 @@ async function handleStartObservation() {
       fields: [],
       lastObservation: null,
       matchResult: null,
+      verifyResult: null,
       lastObservedAt: null,
       lastError: error,
     });
@@ -392,6 +516,7 @@ async function handleStartObservation() {
       fields: [],
       lastObservation: null,
       matchResult: null,
+      verifyResult: null,
       lastObservedAt: null,
       lastError: error,
     });
@@ -412,6 +537,7 @@ async function handleStartObservation() {
       fields: [],
       lastObservation: null,
       matchResult: null,
+      verifyResult: null,
       lastObservedAt: null,
       lastError: error,
     });
@@ -430,6 +556,7 @@ async function handleStartObservation() {
       fields: [],
       lastObservation: null,
       matchResult: null,
+      verifyResult: null,
       lastObservedAt: null,
       lastError: error,
     });
@@ -447,6 +574,7 @@ async function handleStartObservation() {
       fields: Array.isArray(result.fields) ? result.fields : [],
       lastObservation: startResponse.observation,
       matchResult: null,
+      verifyResult: null,
       lastObservedAt: result.observed_at || new Date().toISOString(),
       lastError: null,
     });
@@ -468,6 +596,7 @@ async function handleStartObservation() {
       fields: [],
       lastObservation: null,
       matchResult: null,
+      verifyResult: null,
       lastObservedAt: null,
       lastError: error,
     });
@@ -573,6 +702,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.action === "CLEAR_TAB_RESULTS" || message.action === "DOCUMENT_UPDATED") {
+    clearAllTabMatchResults()
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err.message || "Could not clear match state." }));
+    return true;
+  }
+
   if (message.action === "MATCH_DOCUMENT") {
     handleMatchDocument()
       .then(sendResponse)
@@ -584,6 +720,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     handleFillMatchedFields()
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, error: err.message || "Could not fill matched fields." }));
+    return true;
+  }
+
+  if (message.action === "VERIFY_FIELDS") {
+    handleVerifyFields()
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err.message || "Could not verify fields." }));
+    return true;
+  }
+
+  if (message.action === "RETRY_FAILED_FIELDS") {
+    handleRetryFailedFields()
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err.message || "Could not retry failed fields." }));
     return true;
   }
 

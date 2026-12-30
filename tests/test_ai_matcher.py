@@ -504,3 +504,48 @@ def test_unstructured_resume_pdf_extraction_and_full_matching():
     assert by_id["skills"]["status"] == "matched"
     assert "Python" in by_id["skills"]["selected_value"]
     assert by_id["summary"]["status"] == "matched"
+
+
+def test_title_heading_and_color_roles_do_not_collide():
+    doc = _doc(
+        [
+            _entry("Title EN", "Model X Trend"),
+            _entry("Title AR", "موديل إكس ترند"),
+            _entry("Heading EN", "BEYOND EXPECTATIONS"),
+            _entry("Heading AR", "تفوق التوقعات"),
+            _entry("Exterior Heading EN", "Exterior"),
+            _entry("Exterior Heading AR", "التجهيزات الخارجية"),
+            _entry("Color Name EN", "Purple"),
+        ]
+    )
+    obs = _observation(
+        [
+            {"field_id": "vehicle_name_en", "label": "vehicle_name_en", "tag": "input", "field_type": "text"},
+            {"field_id": "vehicle_name_ar", "label": "vehicle_name_ar", "tag": "input", "field_type": "text"},
+            {"field_id": "details_page_heading_en", "label": "details_page_heading_en", "tag": "textarea", "field_type": "textarea"},
+            {"field_id": "details_page_heading_ar", "label": "details_page_heading_ar", "tag": "textarea", "field_type": "textarea"},
+            {"field_id": "overview_heading_ar", "label": "overview_heading_ar", "tag": "input", "field_type": "text"},
+            {"field_id": "color_name_en[]", "label": "color_name_en[]", "tag": "input", "field_type": "text"},
+            {"field_id": "color_name_ar[]", "label": "color_name_ar[]", "tag": "input", "field_type": "text"},
+        ]
+    )
+    resp = client.post(
+        "/api/intelligence/match",
+        json={"document": doc.model_dump(), "observation": obs, "use_llm": False},
+    )
+    assert resp.status_code == 200
+    by_id = {m["field_id"]: m for m in resp.json()["matches"]}
+    assert by_id["vehicle_name_en"]["status"] == "matched"
+    assert by_id["vehicle_name_en"]["selected_value"] == "Model X Trend"
+    assert by_id["vehicle_name_ar"]["status"] == "matched"
+    assert by_id["vehicle_name_ar"]["selected_value"] == "موديل إكس ترند"
+    assert by_id["details_page_heading_en"]["status"] == "matched"
+    assert by_id["details_page_heading_en"]["selected_value"] == "BEYOND EXPECTATIONS"
+    assert by_id["details_page_heading_ar"]["status"] == "matched"
+    assert by_id["details_page_heading_ar"]["selected_value"] == "تفوق التوقعات"
+    assert by_id["overview_heading_ar"]["status"] == "matched"
+    assert by_id["overview_heading_ar"]["selected_value"] == "تفوق التوقعات"
+    assert by_id["color_name_en[]"]["status"] == "matched"
+    assert by_id["color_name_en[]"]["selected_value"] == "Purple"
+    assert by_id["color_name_ar[]"]["semantic_role"] == "color_name_ar"
+    assert by_id["color_name_ar[]"]["status"] == "unmatched"

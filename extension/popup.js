@@ -20,9 +20,16 @@
   const stopBtn = document.getElementById("stop-btn");
   const matchBtn = document.getElementById("match-btn");
   const fillBtn = document.getElementById("fill-btn");
+  const verifyControls = document.getElementById("verify-controls");
+  const verifyBtn = document.getElementById("verify-btn");
+  const retryBtn = document.getElementById("retry-btn");
   const fillStatusEl = document.getElementById("fill-status");
   const errorBox = document.getElementById("error-box");
   const errorMessageEl = document.getElementById("error-message");
+
+  const verifySection = document.getElementById("verify-section");
+  const verifySummaryEl = document.getElementById("verify-summary");
+  const verifyListEl = document.getElementById("verify-list");
 
   const matchesSection = document.getElementById("matches-section");
   const matchesSummaryEl = document.getElementById("matches-summary");
@@ -142,7 +149,12 @@
       currentState.matchResult &&
       Array.isArray(currentState.matchResult.matches)
         ? currentState.matchResult.matches.filter(
-            (m) => m.status === "matched" && !m.needs_review && m.selected_value !== null
+            (m) =>
+              m.status === "matched" &&
+              !m.needs_review &&
+              m.selected_value !== null &&
+              m.selected_value !== undefined &&
+              String(m.selected_value).trim() !== ""
           )
         : [];
     fillBtn.hidden = readyMatches.length === 0;
@@ -151,6 +163,111 @@
       readyMatches.length > 0
         ? `Fill ${readyMatches.length} Matched Field${readyMatches.length === 1 ? "" : "s"}`
         : "Fill Matched Fields";
+
+    const hasMatches = Boolean(
+      currentState &&
+      currentState.matchResult &&
+      Array.isArray(currentState.matchResult.matches) &&
+      currentState.matchResult.matches.length > 0
+    );
+    verifyControls.hidden = !hasMatches;
+    verifyBtn.disabled = busy || !hasMatches;
+
+    const retryCount =
+      currentState &&
+      currentState.verifyResult &&
+      currentState.verifyResult.summary
+        ? currentState.verifyResult.summary.retryable_count || 0
+        : 0;
+    retryBtn.hidden = retryCount === 0;
+    retryBtn.disabled = busy || retryCount === 0;
+    retryBtn.textContent = retryCount > 0 ? `Retry ${retryCount}` : "Retry Issues";
+    verifyControls.classList.toggle("controls-single", retryCount === 0);
+  }
+
+  function renderVerifyList(verifyResult) {
+    verifyListEl.textContent = "";
+    if (!verifyResult || !Array.isArray(verifyResult.results) || verifyResult.results.length === 0) {
+      verifySection.hidden = true;
+      verifySummaryEl.textContent = "0 verified";
+      return;
+    }
+
+    const s = verifyResult.summary || {};
+    const vCount = s.verified_count ?? 0;
+    const issues = (s.mismatch_count ?? 0) + (s.missing_count ?? 0);
+    verifySummaryEl.textContent =
+      issues > 0 ? `${vCount} verified \u00b7 ${issues} issue${issues === 1 ? "" : "s"}` : `${vCount} verified`;
+    verifySection.hidden = false;
+
+    const statusOrder = {
+      mismatch: 0,
+      missing: 1,
+      needs_manual_input: 2,
+      verified: 3,
+      skipped_protected: 4,
+    };
+    const orderedResults = [...verifyResult.results].sort(
+      (a, b) => (statusOrder[a.status] ?? 9) - (statusOrder[b.status] ?? 9)
+    );
+
+    for (const item of orderedResults) {
+      const li = document.createElement("li");
+      li.className = "field-item";
+
+      const topRow = document.createElement("div");
+      topRow.className = "field-row-top";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "field-name";
+      nameEl.textContent = formatDisplayName(item);
+      nameEl.title = item.label || item.field_id;
+
+      const badge = document.createElement("span");
+      badge.className = "field-type-badge";
+      if (item.status === "verified") {
+        badge.classList.add("match-badge-ready");
+        badge.textContent = "Verified";
+      } else if (item.status === "mismatch") {
+        badge.classList.add("match-badge-missing");
+        badge.textContent = "Mismatch";
+      } else if (item.status === "missing") {
+        badge.classList.add("match-badge-review");
+        badge.textContent = item.required ? "Required Missing" : "Missing";
+      } else if (item.status === "skipped_protected") {
+        badge.classList.add("match-badge-skip");
+        badge.textContent = "Protected";
+      } else {
+        badge.classList.add("match-badge-skip");
+        badge.textContent = "Manual";
+      }
+
+      topRow.appendChild(nameEl);
+      topRow.appendChild(badge);
+      li.appendChild(topRow);
+
+      if (item.status === "mismatch") {
+        const diffEl = document.createElement("span");
+        diffEl.className = "field-options verify-detail";
+        diffEl.textContent = `Expected: ${item.expected_value || ""}  |  Found: ${item.actual_value || "(empty)"}`;
+        diffEl.title = diffEl.textContent;
+        li.appendChild(diffEl);
+      } else if (item.status === "missing" && item.expected_value) {
+        const missEl = document.createElement("span");
+        missEl.className = "field-options verify-detail";
+        missEl.textContent = `Missing value: ${item.expected_value}`;
+        li.appendChild(missEl);
+      } else if (item.status === "verified" && item.actual_value) {
+        const okEl = document.createElement("span");
+        okEl.className = "field-options";
+        okEl.textContent = item.source_page
+          ? `${item.actual_value} (p.${item.source_page})`
+          : item.actual_value;
+        li.appendChild(okEl);
+      }
+
+      verifyListEl.appendChild(li);
+    }
   }
 
   function renderDocument(doc) {
@@ -372,6 +489,7 @@
     stopBtn.disabled = busy || !observing;
     updateMatchButtonState(busy);
 
+    renderVerifyList(safeState.verifyResult);
     renderMatchesList(safeState.matchResult);
     renderFieldsList(safeState.fields);
 
@@ -426,8 +544,15 @@
         extracted_at: payload.extracted_at || new Date().toISOString(),
       };
       await chrome.storage.local.set({ [ACTIVE_DOC_KEY]: summary });
+      await sendRuntimeMessage({ action: "CLEAR_TAB_RESULTS" });
+      if (currentState) {
+        currentState.matchResult = null;
+        currentState.verifyResult = null;
+      }
       renderDocument(summary);
       renderMatchesList(null);
+      renderVerifyList(null);
+      showFillStatus("");
       showDocStatus("");
     } catch (err) {
       showDocStatus("");
@@ -495,14 +620,18 @@
 
   removeDocBtn.addEventListener("click", async () => {
     showError("");
+    showFillStatus("");
     removeDocBtn.disabled = true;
     await sendRuntimeMessage({ action: "REMOVE_DOCUMENT" });
     removeDocBtn.disabled = false;
-    renderDocument(null);
-    renderMatchesList(null);
     if (currentState) {
       currentState.matchResult = null;
+      currentState.verifyResult = null;
     }
+    renderDocument(null);
+    renderMatchesList(null);
+    renderVerifyList(null);
+    updateMatchButtonState(false);
   });
 
   startBtn.addEventListener("click", async () => {
@@ -588,8 +717,53 @@
     const failed = r.failedCount ?? 0;
     showFillStatus(
       failed > 0
-        ? `Filled ${filled} field${filled === 1 ? "" : "s"} (${failed} skipped). Please review before submitting.`
-        : `Filled ${filled} field${filled === 1 ? "" : "s"}! Please review the form before submitting.`
+        ? `Filled ${filled} field${filled === 1 ? "" : "s"} (${failed} skipped). Click Verify Values to check.`
+        : `Filled ${filled} field${filled === 1 ? "" : "s"}! Click Verify Values to check against the PDF.`
+    );
+  });
+
+  verifyBtn.addEventListener("click", async () => {
+    showError("");
+    showFillStatus("");
+    verifyBtn.disabled = true;
+    verifyBtn.textContent = "Verifying...";
+
+    const response = await sendRuntimeMessage({ action: "VERIFY_FIELDS" });
+    verifyBtn.textContent = "Verify Values";
+    if (!response.ok) {
+      updateMatchButtonState(false);
+      showError(response.error || "Could not verify form values.");
+      return;
+    }
+
+    renderState(response.state, false);
+    const s = response.verifyResult && response.verifyResult.summary ? response.verifyResult.summary : {};
+    showFillStatus(
+      s.all_verified
+        ? `All ${s.verified_count ?? 0} verified! Ready for your review before submitting.`
+        : `Found ${s.mismatch_count ?? 0} mismatch(es) and ${s.missing_count ?? 0} missing field(s).`
+    );
+  });
+
+  retryBtn.addEventListener("click", async () => {
+    showError("");
+    showFillStatus("");
+    retryBtn.disabled = true;
+    retryBtn.textContent = "Retrying...";
+
+    const response = await sendRuntimeMessage({ action: "RETRY_FAILED_FIELDS" });
+    if (!response.ok) {
+      updateMatchButtonState(false);
+      showError(response.error || "Retry failed.");
+      return;
+    }
+
+    renderState(response.state, false);
+    const s = response.verifyResult && response.verifyResult.summary ? response.verifyResult.summary : {};
+    showFillStatus(
+      s.all_verified
+        ? `Retry succeeded! All ${s.verified_count ?? 0} fields verified.`
+        : `Retry completed: ${s.verified_count ?? 0} verified, ${s.mismatch_count ?? 0} mismatch(es), ${s.missing_count ?? 0} missing.`
     );
   });
 
@@ -602,8 +776,15 @@
         renderState(message.state, false);
       }
     } else if (message.action === "DOCUMENT_UPDATED") {
+      if (currentState) {
+        currentState.matchResult = null;
+        currentState.verifyResult = null;
+      }
+      showFillStatus("");
       renderDocument(message.document || null);
       renderMatchesList(null);
+      renderVerifyList(null);
+      updateMatchButtonState(false);
     }
   });
 

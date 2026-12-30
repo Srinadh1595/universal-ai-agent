@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
+from app.ai_router import router as ai_router
 from app.observer import process_observation
 from app.pdf_router import router as pdf_router
 from app.schemas import PageObservation
@@ -44,8 +45,8 @@ def _load_cors_origins() -> list[str]:
 
 app = FastAPI(
     title="Universal AI Data Entry Agent Backend",
-    description="Phase 1 browser observation & Phase 2 PDF intelligence API.",
-    version="2.0.0",
+    description="Phase 1 browser observation, Phase 2 PDF intelligence & Phase 3 AI matching API.",
+    version="3.0.0",
 )
 
 app.add_middleware(
@@ -58,6 +59,7 @@ app.add_middleware(
 )
 
 app.include_router(pdf_router)
+app.include_router(ai_router)
 
 
 @app.exception_handler(RequestValidationError)

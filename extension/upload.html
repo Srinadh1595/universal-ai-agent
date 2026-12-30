@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Upload Document — AI Data Entry Agent</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="upload-page">
+  <main class="upload-shell">
+    <header class="header">
+      <h1>AI Data Entry Agent</h1>
+      <p class="subtitle">Upload a PDF document to extract details automatically</p>
+    </header>
+
+    <section id="drop-zone" class="drop-zone" tabindex="0" role="button" aria-label="Upload PDF document">
+      <div class="drop-icon" aria-hidden="true">&#128196;</div>
+      <p class="drop-title">Drop your PDF here</p>
+      <p class="drop-hint">or choose a file from your computer</p>
+      <button id="browse-btn" class="btn btn-primary" type="button">Choose PDF File</button>
+      <input id="file-input" type="file" accept=".pdf,application/pdf" hidden />
+    </section>
+
+    <div id="upload-status" class="status-banner" hidden aria-live="polite"></div>
+    <div id="upload-error" class="error-box" hidden role="alert"></div>
+
+    <section id="uploaded-card" class="doc-card" hidden>
+      <div class="doc-row">
+        <div class="doc-info">
+          <span id="uploaded-name" class="doc-name"></span>
+          <span id="uploaded-meta" class="doc-meta"></span>
+        </div>
+        <span class="badge badge-observing">Ready</span>
+      </div>
+      <p class="doc-ready-note">
+        Your document is ready. Return to your webpage form and open the extension to match fields.
+      </p>
+      <div class="controls">
+        <button id="replace-btn" class="btn btn-outline" type="button">Upload Another</button>
+        <button id="done-btn" class="btn btn-primary" type="button">Done</button>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <p>Your PDF stays on your computer and is processed locally.</p>
+    </footer>
+  </main>
+
+  <script src="upload.js"></script>
+</body>
+</html>

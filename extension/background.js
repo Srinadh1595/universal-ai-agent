@@ -1,6 +1,10 @@
-const BACKEND_OBSERVE_URL = "http://127.0.0.1:8000/api/observe";
-const REQUEST_TIMEOUT_MS = 8000;
+const BACKEND_BASE_URL = "http://127.0.0.1:8000";
+const BACKEND_OBSERVE_URL = `${BACKEND_BASE_URL}/api/observe`;
+const BACKEND_DOCUMENTS_URL = `${BACKEND_BASE_URL}/api/documents`;
+const BACKEND_MATCH_URL = `${BACKEND_BASE_URL}/api/intelligence/match`;
+const REQUEST_TIMEOUT_MS = 15000;
 const STORAGE_KEY = "tabObservationStates";
+const ACTIVE_DOC_KEY = "activeUploadedDocument";
 
 const RESTRICTED_PREFIXES = [
   "chrome://",
@@ -24,6 +28,8 @@ function defaultTabState(pageDomain = "") {
     fieldCount: 0,
     editableCount: 0,
     fields: [],
+    lastObservation: null,
+    matchResult: null,
     lastObservedAt: null,
     lastError: null,
   };
@@ -169,6 +175,156 @@ async function postObservationToBackend(observation) {
   }
 }
 
+async function getActiveDocument() {
+  try {
+    const result = await chrome.storage.local.get(ACTIVE_DOC_KEY);
+    return result[ACTIVE_DOC_KEY] || null;
+  } catch {
+    return null;
+  }
+}
+
+async function clearActiveDocument() {
+  const existing = await getActiveDocument();
+  if (existing && existing.document_id) {
+    try {
+      await fetch(`${BACKEND_DOCUMENTS_URL}/${encodeURIComponent(existing.document_id)}`, {
+        method: "DELETE",
+      });
+    } catch {
+      // Best-effort cleanup; always remove local selection.
+    }
+  }
+  await chrome.storage.local.remove(ACTIVE_DOC_KEY);
+
+  // Clear stale match previews on every open tab entry.
+  const states = await readAllStates();
+  let changed = false;
+  for (const key of Object.keys(states)) {
+    if (states[key] && states[key].matchResult) {
+      states[key] = { ...states[key], matchResult: null };
+      changed = true;
+    }
+  }
+  if (changed) {
+    await writeAllStates(states);
+  }
+  return { ok: true };
+}
+
+async function handleOpenUploadWindow() {
+  const url = chrome.runtime.getURL("upload.html");
+  await chrome.windows.create({
+    url,
+    type: "popup",
+    width: 440,
+    height: 500,
+    focused: true,
+  });
+  return { ok: true };
+}
+
+async function handleMatchDocument() {
+  const doc = await getActiveDocument();
+  if (!doc || !doc.document_id) {
+    return { ok: false, error: "Please upload a PDF document first." };
+  }
+
+  const tab = await getActiveTab();
+  if (!tab || typeof tab.id !== "number") {
+    return { ok: false, error: "No active browser tab found." };
+  }
+
+  const current = await getTabState(tab.id, getDomainFromUrl(tab.url));
+  if (!current.lastObservation || !Array.isArray(current.fields) || current.fields.length === 0) {
+    return { ok: false, error: "Please scan the webpage form first using Start Observation." };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(BACKEND_MATCH_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        document_id: doc.document_id,
+        observation: current.lastObservation,
+      }),
+      signal: controller.signal,
+    });
+
+    const body = await response.json().catch(() => null);
+    if (!response.ok) {
+      const detail =
+        (body && (body.detail || body.error)) ||
+        "Could not match your document to this form. Please try again.";
+      throw new Error(detail);
+    }
+
+    const state = await setTabState(tab.id, {
+      ...current,
+      matchResult: body,
+      lastError: null,
+    });
+    return { ok: true, tabId: tab.id, state, matchResult: body };
+  } catch (err) {
+    let error = err.message || "Could not match your document right now.";
+    if (err && err.name === "AbortError") {
+      error = "Matching took too long. Please try again.";
+    } else if (err instanceof TypeError) {
+      error = "Cannot connect to the local helper right now. Please make sure it is running.";
+    }
+    const state = await setTabState(tab.id, { ...current, lastError: error });
+    return { ok: false, tabId: tab.id, error, state };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function handleFillMatchedFields() {
+  const tab = await getActiveTab();
+  if (!tab || typeof tab.id !== "number") {
+    return { ok: false, error: "No active browser tab found." };
+  }
+
+  const current = await getTabState(tab.id, getDomainFromUrl(tab.url));
+  const matches = current.matchResult && Array.isArray(current.matchResult.matches)
+    ? current.matchResult.matches
+    : [];
+
+  const fills = matches
+    .filter(
+      (m) =>
+        m.status === "matched" &&
+        !m.needs_review &&
+        m.selected_value !== null &&
+        m.selected_value !== undefined &&
+        String(m.selected_value).trim() !== ""
+    )
+    .map((m) => ({
+      field_id: m.field_id,
+      value: String(m.selected_value),
+    }));
+
+  if (fills.length === 0) {
+    return { ok: false, error: "No confident matched fields are ready to fill yet." };
+  }
+
+  try {
+    const response = await sendTabMessage(tab.id, { action: "FILL_FIELDS", fills });
+    if (!response || !response.ok) {
+      return { ok: false, error: (response && response.error) || "Could not fill fields on page." };
+    }
+    return { ok: true, tabId: tab.id, report: response.report };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Could not reach the page to fill fields (${err.message}). Re-run Start Observation and try again.`,
+    };
+  }
+}
+
 async function handleStartObservation() {
   const tab = await getActiveTab();
   if (!tab || typeof tab.id !== "number") {
@@ -191,6 +347,8 @@ async function handleStartObservation() {
       fieldCount: 0,
       editableCount: 0,
       fields: [],
+      lastObservation: null,
+      matchResult: null,
       lastObservedAt: null,
       lastError: error,
     });
@@ -207,6 +365,8 @@ async function handleStartObservation() {
       fieldCount: 0,
       editableCount: 0,
       fields: [],
+      lastObservation: null,
+      matchResult: null,
       lastObservedAt: null,
       lastError: error,
     });
@@ -230,6 +390,8 @@ async function handleStartObservation() {
       fieldCount: 0,
       editableCount: 0,
       fields: [],
+      lastObservation: null,
+      matchResult: null,
       lastObservedAt: null,
       lastError: error,
     });
@@ -248,6 +410,8 @@ async function handleStartObservation() {
       fieldCount: 0,
       editableCount: 0,
       fields: [],
+      lastObservation: null,
+      matchResult: null,
       lastObservedAt: null,
       lastError: error,
     });
@@ -264,6 +428,8 @@ async function handleStartObservation() {
       fieldCount: 0,
       editableCount: 0,
       fields: [],
+      lastObservation: null,
+      matchResult: null,
       lastObservedAt: null,
       lastError: error,
     });
@@ -279,6 +445,8 @@ async function handleStartObservation() {
       fieldCount: result.total_fields ?? 0,
       editableCount: result.editable_fields ?? 0,
       fields: Array.isArray(result.fields) ? result.fields : [],
+      lastObservation: startResponse.observation,
+      matchResult: null,
       lastObservedAt: result.observed_at || new Date().toISOString(),
       lastError: null,
     });
@@ -298,6 +466,8 @@ async function handleStartObservation() {
       fieldCount: 0,
       editableCount: 0,
       fields: [],
+      lastObservation: null,
+      matchResult: null,
       lastObservedAt: null,
       lastError: error,
     });
@@ -351,6 +521,7 @@ async function handleObservationData(sender, observation) {
       fieldCount: result.total_fields ?? 0,
       editableCount: result.editable_fields ?? 0,
       fields: Array.isArray(result.fields) ? result.fields : [],
+      lastObservation: observation,
       lastObservedAt: result.observed_at || new Date().toISOString(),
       lastError: null,
     });
@@ -374,16 +545,45 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === "GET_STATE") {
     getActiveTab()
       .then(async (tab) => {
+        const activeDocument = await getActiveDocument();
         if (!tab || typeof tab.id !== "number") {
-          sendResponse({ ok: true, tabId: null, state: defaultTabState() });
+          sendResponse({ ok: true, tabId: null, state: defaultTabState(), activeDocument });
           return;
         }
         const state = await getTabState(tab.id, getDomainFromUrl(tab.url));
-        sendResponse({ ok: true, tabId: tab.id, state });
+        sendResponse({ ok: true, tabId: tab.id, state, activeDocument });
       })
       .catch((err) => {
         sendResponse({ ok: false, error: err.message || "Failed to read extension state." });
       });
+    return true;
+  }
+
+  if (message.action === "OPEN_UPLOAD_WINDOW") {
+    handleOpenUploadWindow()
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err.message || "Could not open upload window." }));
+    return true;
+  }
+
+  if (message.action === "REMOVE_DOCUMENT") {
+    clearActiveDocument()
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err.message || "Could not remove document." }));
+    return true;
+  }
+
+  if (message.action === "MATCH_DOCUMENT") {
+    handleMatchDocument()
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err.message || "Could not match document." }));
+    return true;
+  }
+
+  if (message.action === "FILL_MATCHED_FIELDS") {
+    handleFillMatchedFields()
+      .then(sendResponse)
+      .catch((err) => sendResponse({ ok: false, error: err.message || "Could not fill matched fields." }));
     return true;
   }
 

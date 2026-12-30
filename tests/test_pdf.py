@@ -291,3 +291,28 @@ def test_list_get_and_delete_document_lifecycle():
 def test_reject_invalid_document_id_format():
     assert client.get("/api/documents/not-a-valid-uuid").status_code == 400
     assert client.delete("/api/documents/not-a-valid-uuid").status_code == 400
+
+
+def test_next_line_kv_brochure_extraction():
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page()  # type: ignore  # PyMuPDF attaches dynamically
+    page.insert_text((50, 80), "Technical Specifications", fontsize=14)
+    page.insert_text((50, 110), "Engine:")
+    page.insert_text((50, 128), "1.5L Turbo")
+    page.insert_text((50, 155), "Power:")
+    page.insert_text((50, 173), "178 hp")
+    page.insert_text((50, 200), "www.example.com")
+    data = doc.tobytes()
+    doc.close()
+
+    res = client.post(
+        "/api/documents/upload",
+        files={"file": ("brochure.pdf", data, "application/pdf")},
+    )
+    assert res.status_code == 200
+    pairs = {(e["key"], e["value"]) for e in res.json()["all_entries"]}
+    assert ("Engine", "1.5L Turbo") in pairs
+    assert ("Power", "178 hp") in pairs
+    assert ("Website", "www.example.com") in pairs

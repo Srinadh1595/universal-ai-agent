@@ -628,6 +628,141 @@
       return false;
     }
 
+    if (message.action === "FILL_FIELDS") {
+      try {
+        const report = fillMatchedFields(Array.isArray(message.fills) ? message.fills : []);
+        sendResponse({ ok: true, report });
+      } catch (err) {
+        sendResponse({ ok: false, error: err.message || "Failed to fill form fields." });
+      }
+      return false;
+    }
+
     return false;
   });
+
+  function setNativeValue(element, tag, value) {
+    const proto =
+      tag === "textarea"
+        ? window.HTMLTextAreaElement.prototype
+        : tag === "select"
+        ? window.HTMLSelectElement.prototype
+        : window.HTMLInputElement.prototype;
+    const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
+    if (descriptor && descriptor.set) {
+      descriptor.set.call(element, value);
+    } else {
+      element.value = value;
+    }
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function highlightFilled(element) {
+    const prevOutline = element.style.outline;
+    const prevOffset = element.style.outlineOffset;
+    element.style.outline = "2px solid #16a34a";
+    element.style.outlineOffset = "1px";
+    setTimeout(() => {
+      element.style.outline = prevOutline;
+      element.style.outlineOffset = prevOffset;
+    }, 3500);
+  }
+
+  function buildElementMap() {
+    const map = new Map();
+    const elements = document.querySelectorAll(CONTROL_SELECTOR);
+    const usedIds = new Set();
+    elements.forEach((element, index) => {
+      if (!(element instanceof HTMLElement)) {
+        return;
+      }
+      const tag = element.tagName.toLowerCase();
+      const fieldType = resolveFieldType(element, tag);
+      if (isSensitiveField(element, fieldType) || !isElementVisible(element)) {
+        return;
+      }
+      const fieldId = buildUniqueFieldId(element, index, usedIds);
+      map.set(fieldId, { element, tag, fieldType });
+    });
+    return map;
+  }
+
+  function fillMatchedFields(fills) {
+    const elementMap = buildElementMap();
+    const results = [];
+    let filledCount = 0;
+    let skippedCount = 0;
+    let failedCount = 0;
+
+    for (const item of fills) {
+      const targetId = item && item.field_id;
+      const value = item && item.value;
+      if (!targetId || value === null || value === undefined || value === "") {
+        skippedCount += 1;
+        continue;
+      }
+
+      const found = elementMap.get(targetId);
+      if (!found) {
+        failedCount += 1;
+        results.push({ field_id: targetId, status: "not_found" });
+        continue;
+      }
+
+      const { element, tag, fieldType } = found;
+      if (isFieldDisabled(element) || isFieldReadOnly(element, tag) || isSensitiveField(element, fieldType)) {
+        skippedCount += 1;
+        results.push({ field_id: targetId, status: "skipped_protected" });
+        continue;
+      }
+
+      try {
+        if (tag === "select") {
+          const targetNorm = String(value).trim().toLowerCase();
+          let matchedOption = null;
+          for (const opt of element.options) {
+            const label = normalizeText(opt.textContent || opt.label || "").toLowerCase();
+            const optVal = (opt.getAttribute("value") || "").trim().toLowerCase();
+            if (label === targetNorm || optVal === targetNorm) {
+              matchedOption = opt;
+              break;
+            }
+          }
+          if (!matchedOption) {
+            failedCount += 1;
+            results.push({ field_id: targetId, status: "option_not_found" });
+            continue;
+          }
+          setNativeValue(element, "select", matchedOption.value);
+        } else if (fieldType === "checkbox") {
+          const truthy = ["true", "yes", "1", "on", "checked", "agree", "accepted"].includes(
+            String(value).trim().toLowerCase()
+          );
+          if (Boolean(element.checked) !== truthy) {
+            element.click();
+          }
+        } else if (fieldType === "radio") {
+          if (!element.checked) {
+            element.click();
+          }
+        } else if (fieldType === "contenteditable") {
+          element.focus();
+          element.textContent = String(value);
+          element.dispatchEvent(new Event("input", { bubbles: true }));
+        } else {
+          setNativeValue(element, tag, String(value));
+        }
+
+        highlightFilled(element);
+        filledCount += 1;
+        results.push({ field_id: targetId, status: "filled" });
+      } catch (err) {
+        failedCount += 1;
+        results.push({ field_id: targetId, status: "error", reason: err.message || "Fill error" });
+      }
+    }
+
+    return { filledCount, skippedCount, failedCount, results };
+  }
 })();

@@ -1,9 +1,10 @@
-# Universal AI Browser Data Entry Agent — Phase 1 & Phase 2
+# Universal AI Browser Data Entry Agent — Phases 1–3
 
 Phase 1 provides the **Chrome Manifest V3 extension** (Chrome, Brave, Edge) and **FastAPI backend** for observing visible, non-sensitive web form fields.  
-Phase 2 adds **PDF Intelligence** to the FastAPI backend: PDF upload, multi-page text extraction, table extraction, offline Windows OCR (`winocr`), exact key-value extraction, and source-page/bounding-box evidence tracking.
+Phase 2 adds **PDF Intelligence** to the FastAPI backend: PDF upload, multi-page text extraction, table extraction, offline Windows OCR (`winocr`), exact key-value extraction, and source-page/bounding-box evidence tracking.  
+Phase 3 adds **AI Intelligence** to the FastAPI backend: document classification, dynamic field interpretation, semantic PDF-to-form matching, structured JSON output, and confidence/ambiguity handling (works offline deterministically, with optional Gemini API enhancement when `GEMINI_API_KEY` is configured).
 
-> **Scope:** Phases 1 & 2 only. No AI/LLM field matching, auto-filling, or form submission yet.
+> **Scope:** Phases 1–3 only. No automatic form filling, verification loop, or form submission yet.
 
 ## Project Structure
 
@@ -71,6 +72,9 @@ Verify endpoints:
 | `GET` | `/api/documents` | Lists uploaded and extracted PDFs |
 | `GET` | `/api/documents/{document_id}` | Retrieves stored extraction JSON with page/bbox evidence |
 | `DELETE` | `/api/documents/{document_id}` | Deletes stored PDF and extraction JSON |
+| `GET` | `/api/intelligence/status` | Reports Phase 3 matcher and optional Gemini LLM configuration status |
+| `POST` | `/api/intelligence/interpret-fields` | Dynamically interprets semantic roles, formats, and actionability for observed form fields |
+| `POST` | `/api/intelligence/match` | Semantically matches a Phase 2 PDF (`document_id` or inline `document`) to a Phase 1 `PageObservation` with confidence, source evidence, and ambiguity flags |
 
 ## Browser Extension Installation
 

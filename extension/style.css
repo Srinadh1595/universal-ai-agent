@@ -26,6 +26,10 @@
   padding: 0;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   width: 360px;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, sans-serif;
@@ -350,4 +354,277 @@ body {
   color: var(--muted);
   text-align: center;
   line-height: 1.35;
+}
+
+/* PDF Upload Card (Popup) */
+.doc-section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 11px;
+}
+
+.doc-drop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1.5px dashed #cbd5e1;
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: var(--bg);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.doc-drop:hover,
+.doc-drop:focus-visible,
+.drop-zone-active {
+  border-color: var(--primary);
+  background: #eff6ff;
+  outline: none;
+}
+
+.doc-drop-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.doc-drop-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.doc-drop-hint {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.btn-sm {
+  padding: 7px 11px;
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.btn-block {
+  width: 100%;
+}
+
+.btn-match {
+  background: #0f766e;
+  color: #ffffff;
+}
+
+.btn-match:hover:not(:disabled) {
+  background: #115e59;
+}
+
+.btn-fill {
+  background: #15803d;
+  color: #ffffff;
+}
+
+.btn-fill:hover:not(:disabled) {
+  background: #166534;
+}
+
+.btn-outline {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.btn-outline:hover:not(:disabled) {
+  background: var(--idle-bg);
+}
+
+.doc-loaded {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.doc-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.doc-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.doc-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.btn-link {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 3px;
+}
+
+.btn-link:hover {
+  text-decoration: underline;
+}
+
+.btn-link-danger {
+  color: var(--danger);
+}
+
+.doc-status {
+  margin-top: 7px;
+  font-size: 11px;
+  color: var(--primary);
+  font-weight: 500;
+}
+
+/* Match Preview Badges */
+.match-badge-ready {
+  background: var(--success-bg);
+  color: var(--success-text);
+}
+
+.match-badge-review {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.match-badge-skip {
+  background: var(--idle-bg);
+  color: var(--idle-text);
+}
+
+.match-badge-missing {
+  background: var(--error-bg);
+  color: var(--error-text);
+}
+
+.match-value-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.match-value {
+  font-size: 11px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+/* Standalone Upload Window (upload.html) */
+body.upload-page {
+  width: 100%;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.upload-shell {
+  width: 100%;
+  max-width: 380px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.drop-zone {
+  background: var(--surface);
+  border: 2px dashed #cbd5e1;
+  border-radius: 12px;
+  padding: 28px 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.drop-zone:hover,
+.drop-zone:focus-visible {
+  border-color: var(--primary);
+  background: #eff6ff;
+  outline: none;
+}
+
+.drop-icon {
+  font-size: 32px;
+  line-height: 1;
+}
+
+.drop-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.drop-hint {
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.status-banner {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  padding: 9px 11px;
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.doc-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.doc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.doc-ready-note {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
 }
